@@ -85,6 +85,89 @@ export function FortuneCard({
 }
 
 /* ============================================================
+ *  真实报错面板（v19.1）
+ * ============================================================
+ *
+ *  【存在的理由】
+ *  旧版 AI 请求失败时会静默降级成本地拼接文案，
+ *  用户看到的「运势」其实是死的，却没有任何提示。
+ *
+ *  现在：**失败就是失败**。
+ *  显示真实的 HTTP 状态码 / 错误分类 / 错误信息，
+ *  并给一个「重新推演」按钮。
+ */
+
+export interface FortuneError {
+  /** HTTP 状态码（0 = 网络层失败） */
+  status: number
+  /** 错误分类（timeout / network / rate_limit / upstream …） */
+  code: string
+  /** 原始错误信息 */
+  message: string
+}
+
+export function FortuneErrorPanel({
+  error,
+  onRetry,
+  loading,
+  accent,
+}: {
+  error: FortuneError | null
+  onRetry: () => void
+  loading: boolean
+  accent: string
+}) {
+  if (!error) return null
+
+  const statusText =
+    error.status > 0 ? `HTTP ${error.status}` : '网络连接失败'
+
+  return (
+    <div
+      className="rounded-[18px] border px-6 py-7"
+      style={{
+        borderColor: 'rgba(232,120,120,0.34)',
+        background: 'rgba(60,20,20,0.28)',
+      }}
+    >
+      <div className="flex flex-wrap items-center gap-3">
+        <span
+          className="rounded-full px-3 py-0.5 text-[0.625rem] font-bold tracking-[0.26em]"
+          style={{
+            background: 'rgba(232,120,120,0.16)',
+            color: '#e8908f',
+            border: '1px solid rgba(232,120,120,0.34)',
+          }}
+        >
+          星象连接失败
+        </span>
+        <span className="text-[0.75rem] font-medium tracking-[0.18em] text-ink-mute">
+          {statusText} · {error.code}
+        </span>
+      </div>
+
+      <p className="serif-body mt-4 text-[17px] font-semibold leading-[1.6] text-mist/85">
+        {error.message || '星象连接超时，请点击重试。'}
+      </p>
+
+      <p className="mt-3 text-[14px] font-medium leading-[1.6] text-mist/55">
+        这一版运势要靠真实天象和模型推演才写得出来，
+        所以没有预先备好的替代文案 —— 过一会儿再试一次。
+      </p>
+
+      <button
+        onClick={onRetry}
+        disabled={loading}
+        className="mt-6 border-0 px-6 py-2.5 text-[15px] font-bold tracking-[0.24em] transition-opacity duration-500 hover:opacity-80 focus:outline-none disabled:opacity-40"
+        style={{ background: accent, color: '#0a0d16' }}
+      >
+        {loading ? '正在重试…' : '重新推演'}
+      </button>
+    </div>
+  )
+}
+
+/* ============================================================
  *  四维运势面板
  * ============================================================ */
 
@@ -111,9 +194,15 @@ const DIM_META: Record<
 export function FortuneDimensions({
   result,
   accent,
+  error,
+  onRetry,
+  loading,
 }: {
   result: MultiFortuneResult | null
   accent: string
+  error?: FortuneError | null
+  onRetry?: () => void
+  loading?: boolean
 }) {
   /*
    * v18.0 · 双版本切换已顶置到面板头
@@ -123,6 +212,36 @@ export function FortuneDimensions({
    * 深度版才展开趋势与预警。
    */
   const { version } = usePanelVersion()
+
+  /* ---------- 失败：显示真实报错 + 重试 ---------- */
+  if (error) {
+    return (
+      <FortuneErrorPanel
+        error={error}
+        onRetry={() => onRetry?.()}
+        loading={Boolean(loading)}
+        accent={accent}
+      />
+    )
+  }
+
+  if (loading) {
+    return (
+      <div className="w-full">
+        <p className="serif-body py-6 text-[17px] font-semibold leading-[1.6] text-mist/70">
+          正在读取今天的真实天象，推演四维运势……
+        </p>
+        <div className="mt-4 h-px w-full overflow-hidden bg-white/10">
+          <motion.div
+            className="h-px w-1/3"
+            style={{ background: accent }}
+            animate={{ x: ['-100%', '320%'] }}
+            transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
+          />
+        </div>
+      </div>
+    )
+  }
 
   if (!result || result.dimensions.length === 0) {
     return (
@@ -272,204 +391,31 @@ export function FortuneDimensions({
 }
 
 /* ============================================================
- *  本地四维运势引擎（AI 不可用时的兜底）
- *  依然保证「四维度 + 趋势 + 预警」的结构完整。
+ *  本地四维运势引擎 —— **已彻底删除**（v19.1）
+ * ============================================================
  *
- *  v9.0 · 任务 4：文案砍掉约三分之一，语气改温和。
- * ============================================================ */
+ *  【为什么要删】
+ *  旧版这里有一整套「按星盘拼句子」的本地兜底：
+ *
+ *    `这${meta.span.slice(2)}，${dimMeta.label}会顺着${rule.source(chart)}这个特点走。`
+ *    `同样的事落在你身上，你的第一反应和别人不一样。`
+ *
+ *  它有两个致命问题：
+ *    1. **它是拼接出来的**，会产出「这这 24 小时……顺着……这个特点走」
+ *       这种翻译腔病句 —— 用户一看就知道这不是人写的；
+ *    2. **它会静默顶替失败的 AI 请求** ——
+ *       接口挂了，界面照样显示「运势」，只是内容是死的。
+ *
+ *  【现在的规则】
+ *  AI 请求失败 → **明确显示真实报错原因 + 重试按钮**，
+ *  绝不降级成假文案糊弄用户。
+ *  真实文案由 `FortuneErrorPanel` 渲染。
+ */
 
-/*
- * v17.0 · 运势时间尺度 —— 彻底纯粹化
- *
- * 只剩「今天」。年度 / 月度 / 本月四股力量全部移除，
- * 避免复读机式凑版面与长周期废话串味。
+/**
+ * v17.0 · 运势时间尺度 —— 只剩「今天」。
  */
 export type FortuneScope = 'day'
-
-/**
- * 维度 → 与星盘要素的关联规则（v11.0 · 任务 3 · 去占星术语化）
- *
- * ============================================================
- *  旧版这里写满了「第 10 宫」「金星与财帛宫」「月亮在双鱼」
- *  这类术语。底层数据来自星盘没错，但**展示给用户的文字**
- *  必须翻译成人话 —— 用户不需要懂原理，只需要懂自己。
- *
- *  v11.0 的原则：
- *   · 可以用星盘**推导**结论
- *   · 不能把推导过程（术语）摆到用户面前
- * ============================================================
- */
-const DIM_RULES: Record<
-  string,
-  { source: (c: Chart) => string; fields: (c: Chart) => string[] }
-> = {
-  career: {
-    source: () => '你做事的方式，决定了你适合站在什么位置',
-    fields: () => [
-      `你更吃「有明确回报」这一套，做长期的事比做短期的事顺`,
-      `你处理复杂局面的习惯方式，决定了别人愿意把什么事交给你`,
-      `你在受压时的推进节奏，是别人跟你合作时最直接的感受`,
-    ],
-  },
-  wealth: {
-    source: () => '你心里「什么才算值得」的标准，决定了你怎么花钱',
-    fields: () => [
-      `你偏好哪一种资源形态，会直接影响你积累的方式`,
-      `有些回报需要时间才看得见，你对这类事更有耐心`,
-      `今天哪一类机会更值得你花力气`,
-    ],
-  },
-  health: {
-    source: () => '你身体对压力的反应方式，是最有用的健康线索',
-    fields: () => [
-      `压力上来的时候，你身上最先有反应的是哪一处`,
-      `你的身体底子偏向什么节奏，什么作息对它更友好`,
-      `有哪一块需要你长期照料，而不是靠硬扛`,
-    ],
-  },
-  love: {
-    source: () => '你在亲密关系里的样子，取决于你怎么表达在意',
-    fields: () => [
-      `你表达在意的方式，和你以为的那一种常常不完全一样`,
-      `你在关系里真正需要的是什么，这个清楚了就不会反复试探`,
-      `什么能让你在关系里真正放松下来`,
-    ],
-  },
-}
-
-/**
- * 时间尺度 → 趋势措辞与预警时间窗。
- *
- * v17.0：只剩「今天」。所有措辞严格锁定在 24 小时以内，
- * 不出现「这个月」「未来几天」这类跨周期表述。
- */
-const SCOPE_META: Record<
-  FortuneScope,
-  { label: string; span: string; trend: string; window: string }
-> = {
-  day: {
-    label: '今日运势',
-    span: '今天这 24 小时',
-    trend: '今天的状态由你当下的状态直接定调',
-    window: '今天之内',
-  },
-}
-
-/**
- * 本地生成四维运势。
- * 每条内容都由星盘事实推导，绝非随机文案。
- */
-export function localFortune(
-  chart: Chart,
-  scope: FortuneScope,
-): MultiFortuneResult {
-  const meta = SCOPE_META[scope]
-  const dimensions: FortuneDimension[] = (
-    ['career', 'wealth', 'health', 'love'] as const
-  ).map((key) => {
-    const rule = DIM_RULES[key]
-    const fields = rule.fields(chart)
-    const dimMeta = DIM_META[key]
-
-    // 从星盘中提取三个具体信号，作为「观测指标」
-    const signals = fields
-      .slice(0, 3)
-      .map((f, i) => `${i + 1}. ${f}`)
-      .join('；')
-
-    return {
-      key,
-      label: dimMeta.label,
-      summary:
-        `这${meta.span.slice(2)}，${dimMeta.label}会顺着${rule.source(chart)}这个特点走。` +
-        `同样的事落在你身上，你的第一反应和别人不一样。`,
-      /* v17.0：全部锁定在今天 24 小时内，不出现长周期表述 */
-      trend:
-        `${meta.trend}。${dimMeta.label}的节奏是先理顺、再动手。` +
-        `先把资源归位，再谈投入。` +
-        `可以盯的信号：${signals}。`,
-      warning:
-        `${meta.window}留意一下：${dimMeta.label}要是突然推不动，` +
-        `多半不是你运气差，是你同时在处理太多条线。` +
-        `留点缓冲，记下今天的变化，过几天回看会更有用。`,
-    }
-  })
-
-  const overview =
-    `今天你正走在「${chart.bigThree.sun.sign.keyword}」这条线上。` +
-    `情绪的节律和行动的方式，会轮流浮现。`
-
-  /*
-   * v16.0 · 双版本（本地兜底）
-   *
-   * 极简版只留主线判断，深度版带上趋势与预警。
-   * 结构与 AI 返回的版本**完全一致** ——
-   * 这样切换时布局不动，只是文字换长换短。
-   */
-  const minimal = {
-    overview,
-    dimensions: dimensions.map((d) => ({
-      key: d.key,
-      label: d.label,
-      summary: d.summary,
-      trend: '',
-      warning: '',
-    })),
-  }
-
-  const deep = { overview, dimensions }
-
-  return {
-    scope,
-    label: meta.label,
-    dimensions,
-    overview,
-    minimal,
-    deep,
-  }
-}
-
-/* ============================================================
- *  运势文本生成（本地生成，基于星盘） —— 兼容旧调用
- * ============================================================ */
-
-export interface Fortune {
-  subtitle: string
-  title: string
-  body: string
-}
-
-export function fortuneText(
-  chart: Chart,
-  kind: FortuneScope,
-): Fortune {
-  const sun = chart.bigThree.sun.sign
-  const now = new Date()
-
-  /*
-   * v11.0 · 任务 3：彻底去占星术语化。
-   *
-   * 旧版：「太阳落在白羊座」「月亮在双鱼」「上升金牛」——
-   * 这些词用户看不懂，看了就等于没看。
-   *
-   * 现在只给**结论**与**行动建议**，
-   * 像一位智慧的老友在给建议：自然、温和、直白。
-   */
-  /*
-   * v17.0：年度 / 月度分支已删除。
-   * 只讲今天 —— 无论调用方传什么，最终都落到今日运势。
-   */
-  void kind
-  void sun
-  void now
-  return {
-    subtitle: '今日',
-    title: '今日运势',
-    body:
-      `今天适合做需要耐心的琐事。` +
-      `重要的话留到明天。今天属于准备，不属于宣布。`,
-  }
-}
 
 /* ============================================================
  *  底色构成条（v11.0 · 任务 3 · 去占星术语化）

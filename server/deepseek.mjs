@@ -183,6 +183,22 @@ export async function callDeepSeek(messages, options = {}) {
       if (typeof content !== 'string' || !content.trim()) {
         throw makeError(ERR.MALFORMED, '云端未返回有效内容。', 502)
       }
+
+      /*
+       * v19.1 · 截断诊断
+       *
+       * finish_reason === 'length' 说明模型输出被 max_tokens 砍断了，
+       * 这会导致 JSON 解析失败（"模型返回的内容看不懂"）。
+       * 这里记一条日志，便于定位。
+       */
+      const finish = data?.choices?.[0]?.finish_reason
+      if (finish === 'length') {
+        console.warn(
+          '[deepseek] 输出被 max_tokens 截断：',
+          `${maxTokens} tokens`,
+          `usage=${JSON.stringify(data?.usage ?? {})}`,
+        )
+      }
       return content.trim()
     } catch (err) {
       /* ---------- AbortError：区分「超时」与「外部取消」 ---------- */

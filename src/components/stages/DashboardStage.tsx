@@ -6,8 +6,7 @@ import { TalentMatrix } from '../dashboard/TalentMatrix'
 import {
   FortuneCard,
   FortuneDimensions,
-  fortuneText,
-  localFortune,
+  type FortuneError,
   type FortuneScope,
 } from '../dashboard/FortuneCard'
 import { HistoryPanel } from '../dashboard/HistoryPanel'
@@ -49,7 +48,11 @@ import {
   saveProfile,
   todayKey,
 } from '../../lib/storage'
-import { postFortune, type MultiFortuneResult } from '../../lib/api'
+import {
+  ApiError,
+  postFortune,
+  type MultiFortuneResult,
+} from '../../lib/api'
 import { readTodayTarot } from '../../lib/tarot'
 import {
   FLOAT_AMPLITUDE,
@@ -128,22 +131,47 @@ export function DashboardStage({
   )
   const mbti = state.mbti as MbtiProfile | null
 
-  /* v17.0：运势只讲今天 —— 年度 / 月度变量已删除 */
-  const day = useMemo(() => fortuneText(chart, 'day'), [chart])
+  /*
+   * v19.1：本地拼接文案（fortuneText）已彻底删除。
+   * 运势内容只来自真实 AI 返回。
+   */
 
-  /* ---------- 四维运势（AI 优先，本地兜底） ---------- */
-  /* v17.0：只保留「今天」这一份运势 */
+  /* ---------- 四维运势（**只有 AI，没有本地兜底**） ---------- */
+  /*
+   * v19.1 · 彻底废除本地拼接文案。
+   *
+   * 旧版这里 catch 住异常后调 localFortune()，
+   * 于是在接口挂掉时用户看到的是一段拼接病句，
+   * 还以为运势正常 —— 这是最坏的一种失败。
+   *
+   * 现在：失败就把**真实错误**（状态码 / 分类 / 信息）
+   * 交给面板显示，并附上「重新推演」按钮。
+   */
   const [fortunes, setFortunes] = useState<
     Record<FortuneScope, MultiFortuneResult | null>
   >({ day: null })
+  const [fortuneError, setFortuneError] = useState<FortuneError | null>(null)
+  const [fortuneLoading, setFortuneLoading] = useState(false)
 
   const loadFortune = useCallback(
     async (scope: FortuneScope) => {
+      setFortuneLoading(true)
+      setFortuneError(null)
       try {
         const res = await postFortune({ chart, mbti, scope })
         setFortunes((prev) => ({ ...prev, [scope]: res }))
-      } catch {
-        setFortunes((prev) => ({ ...prev, [scope]: localFortune(chart, scope) }))
+      } catch (err) {
+        /* 保留真实原因，绝不降级成假文案 */
+        const e = err as ApiError
+        setFortuneError({
+          status: e?.status ?? 0,
+          code: e?.code ?? 'unknown',
+          message:
+            e?.message ??
+            '星象连接失败，请点击重试。',
+        })
+      } finally {
+        setFortuneLoading(false)
       }
     },
     [chart, mbti],
@@ -166,12 +194,21 @@ export function DashboardStage({
     [state.profile, dispatch, today],
   )
 
-  /* ---------- 记录当日运势快照 ---------- */
+  /* ---------- 记录当日运势快照（只存真实 AI 返回的内容） ---------- */
   const handleRecordFortune = useCallback(() => {
-    const next = recordFortune(state.profile, today, day.title, day.body)
+    const overview = fortunes.day?.overview ?? ''
+    const dims = (fortunes.day?.dimensions ?? [])
+      .map((d) => `${d.label}：${d.summary}`)
+      .join('\n')
+    const next = recordFortune(
+      state.profile,
+      today,
+      '今日运势',
+      [overview, dims].filter(Boolean).join('\n\n'),
+    )
     dispatch({ type: 'setProfile', profile: next })
     saveProfile(next)
-  }, [state.profile, dispatch, today, day.title, day.body])
+  }, [state.profile, dispatch, today, fortunes.day])
 
   /* ---------- 本地兜底应答 ---------- */
   const fallback = useCallback(
@@ -184,8 +221,10 @@ export function DashboardStage({
           `想深挖哪一个？`
       }
       if (/运势|今天|今日|年度|日子/.test(m)) {
-        return `今日的提示是：${day.body}` +
-          `天空给的是倾向，不是判决 —— 迈不迈步，始终由你决定。`
+        const overview = fortunes.day?.overview ?? ''
+        return overview
+          ? `今日的提示是：${overview}天空给的是倾向，不是判决 —— 迈不迈步，始终由你决定。`
+          : `今日的运势还没取回来，过一会儿再问我一次。`
       }
       if (/mbti|性格|解码|类型/i.test(m)) {
         return `你骨子里是个什么样的人：${mbti?.type ?? '未记录'}。` +
@@ -200,7 +239,7 @@ export function DashboardStage({
       return `我听见了。你的话我记下了 —— 把这件事再说一遍，或者试着问它与星盘的关系。` +
         `不过别急，先说说，是什么让你今天想开口？`
     },
-    [chart, day.body, mbti],
+    [chart, fortunes.day, mbti],
   )
 
   /* ---------- Esc 关闭覆盖层 ---------- */
@@ -890,9 +929,14 @@ export function DashboardStage({
             {overlay === 'fortune' && (
               <div className="space-y-12">
                 <FortuneCard
-                  subtitle={day.subtitle}
-                  title={day.title}
-                  body={day.body}
+                  subtitle="今日"
+                  title="今日运势"
+                  body={
+                    fortuneError
+                      ? '这一版运势没取到真实天象，所以先不放结论。点下面的「重新推演」再试一次。'
+                      : fortunes.day?.overview ??
+                        '正在读取今天的真实天象…'
+                  }
                   index={0}
                   accent={theme.primary}
                 >
@@ -900,6 +944,9 @@ export function DashboardStage({
                     <FortuneDimensions
                       result={fortunes.day}
                       accent={theme.primary}
+                      error={fortuneError}
+                      onRetry={() => void loadFortune('day')}
+                      loading={fortuneLoading}
                     />
                   </div>
 
@@ -935,7 +982,10 @@ export function DashboardStage({
                 mbti={mbti}
                 history={turns}
                 onSend={handleSend}
-                fortune={{ title: day.title, body: day.body }}
+                fortune={{
+                  title: '今日运势',
+                  body: fortunes.day?.overview ?? '',
+                }}
                 fallback={fallback}
               />
             )}

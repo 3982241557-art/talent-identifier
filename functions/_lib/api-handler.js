@@ -41,7 +41,7 @@ import {
   hasAstroTerms,
   stripAstroTerms,
 } from '../../server/prompt.mjs'
-import { sanitize } from '../../server/sanitize.mjs'
+import { sanitize, scrubToToday } from '../../server/sanitize.mjs'
 import { pickFallbackQuestion } from '../../server/mbtiFallback.mjs'
 import {
   DOMAINS,
@@ -701,6 +701,30 @@ export async function handleApi(context) {
           '**绝对不许**出现「今年」「这个月」「本季度」「未来几天」这类长周期表述。',
       }
 
+      /* ============================================================
+       *  v19.1 · 今日真实行运
+       *
+       *  【为什么必须传】
+       *  旧版运势与当天真实天象**完全脱钩** ——
+       *  于是「今天」和「昨天」可能长得一模一样。
+       *
+       *  现在把当天真实行运相位算出来喂进 Prompt，
+       *  让事实层面每天都在变，AI 的解读自然也每天不同。
+       * ============================================================ */
+      let transitContext = ''
+      try {
+        const { computeDailyTransit, describeTransit, extractNatalPositions } =
+          await import('../../server/transit.mjs')
+        const todayStr = new Date().toISOString().slice(0, 10)
+        const natal = extractNatalPositions(chart)
+        if (natal.length > 0) {
+          const transit = computeDailyTransit(todayStr, 8, natal)
+          transitContext = describeTransit(transit)
+        }
+      } catch {
+        transitContext = ''
+      }
+
       const prompt = [
         `请为这位旅人做【${guide.label}运势】推演，覆盖以下四个维度：`,
         '事业学业 / 财富 / 健康 / 爱情。',
@@ -708,22 +732,32 @@ export async function handleApi(context) {
         `【时间范围】${guide.span}`,
         `【推演要求】${guide.rule}`,
         '',
-        '【措辞硬性要求】',
-        '· **绝对不许出现占星术语** —— 星座名、行星名、宫位、宫头、相位，一律不许。',
-        '  想表达「行星影响」就说「你身上那股力量」「这段时间的节奏」。',
-        '· 全程第二人称「你」。',
-        '· 每个维度三段：',
-        '  summary（主线判断，≤ 50 字）、trend（接下来会怎样，≤ 55 字）、',
-        '  warning（需要留意的一点，≤ 55 字）。',
-        '· **绝对禁止**吉凶断语与情绪评价（不写「运势」「大吉」「你会成功」）。',
-        '· **绝对禁止**连接词：首先、其次、最后、总之、总的来说、值得注意的是。',
-        '· **绝对禁止**长周期表述：今年、本月、本周、这个季度、未来几天、年度。',
-        '  本运势 100% 只覆盖今天这 24 小时。',
+        '【v19.1 · 写作铁律 · 最重要】',
+        '1. **每个维度的 summary 只写 1~2 句，必须有具体的生活场景。**',
+        '   好例子：',
+        '   · 事业/学业：「今天适合先把卡了很久的收尾工作清掉，开会时先听别人说完再表态，少接临时塞过来的杂活。」',
+        '   · 财富：「容易因为图省事或凑单花冤枉钱，今晚想下单的东西先放购物车过一夜。」',
+        '   · 健康：「下午三点后容易犯困，中午别喝太浓的咖啡，晚上早点把手机放远一点。」',
+        '   · 爱情：「对方发来消息先别急着回，先想清楚自己真正想说什么再开口。」',
+        '2. **严禁空洞的翻译腔与套话**，以下写法一律作废：',
+        '   ✗ 「会顺着……这个特点走」「顺着……这条线」「权衡这条线」',
+        '   ✗ 「今天你内在的能量会找到出口」「这件事会跟着你的节奏走」',
+        '   ✗ 「重要的话留到明天」「今天属于准备，不属于宣布」',
+        '   这类句子没有任何具体信息，等于没写。',
+        '3. **一句话只说一件事**，不要把两三件事塞进同一句。',
+        '4. **不要出现任何天象术语** —— 星座名、行星名、宫位、相位一律不许。',
+        '   上面给的行运事实是**素材**，你要把它翻译成生活语言，不能直接复述术语。',
+        '5. 全程第二人称「你」。',
+        '6. **绝对禁止**吉凶断语与情绪评价（不写「运势」「大吉」「你会成功」）。',
+        '7. **绝对禁止**连接词：首先、其次、最后、总之、总的来说、综上所述、值得注意的是。',
+        '8. **绝对禁止**长周期表述：今年、本月、本周、这个季度、未来几天、年度。',
+        '   本运势 100% 只覆盖今天这 24 小时。',
         '',
         describeChart(chart),
         describeMbti(mbti),
+        transitContext,
         '',
-        '只输出 JSON，格式：',
+        '输出格式（**必须与 System Prompt 一致**，只输出 JSON，不要任何解释或 markdown）：',
         '{"minimal":{"overview":"...","dimensions":[{"key":"career","label":"事业 / 学业","summary":"...","trend":"...","warning":"..."},{"key":"wealth","label":"财富","summary":"...","trend":"...","warning":"..."},{"key":"health","label":"健康","summary":"...","trend":"...","warning":"..."},{"key":"love","label":"爱情","summary":"...","trend":"...","warning":"..."}]},"deep":{"overview":"...","dimensions":[{"key":"career","label":"事业 / 学业","summary":"...","trend":"...","warning":"..."},{"key":"wealth","label":"财富","summary":"...","trend":"...","warning":"..."},{"key":"health","label":"健康","summary":"...","trend":"...","warning":"..."},{"key":"love","label":"爱情","summary":"...","trend":"...","warning":"..."}]}}',
       ]
         .filter(Boolean)
@@ -736,7 +770,7 @@ export async function handleApi(context) {
             { role: 'system', content: FORTUNE_DUAL_SYSTEM_PROMPT },
             { role: 'user', content: prompt },
           ],
-          { temperature: 0.8, maxTokens: 2400, timeout: 50_000 },
+          { temperature: 0.8, maxTokens: 4000, timeout: 80_000 },
         )
         const parsed = parseJson(raw)
 
